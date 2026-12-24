@@ -1,17 +1,43 @@
 # Memory Bank
 
-> Conversations → Knowledge Graph. Claude Code conversations become searchable, structured knowledge.
+[한국어](README-KR.md) · [Local usage and privacy](docs/local-usage.md) · [Changelog](CHANGELOG.md)
+
+Search past Claude Code conversations, find earlier decisions and trace those decisions back to the original exchanges.
+
+**Repository version 1.3.1.** The [package](package.json) and [plugin](.claude-plugin/plugin.json) both declare 1.3.1. This documentation update describes the worker changes introduced in v1.3.0.
+
+## Install
+
+The plugin manifest points to the upstream marketplace below. Installing from that marketplace follows its published version. In Claude Code, run the following commands.
+
+```text
+/plugin marketplace add https://github.com/jung-wan-kim/memory-bank
+/plugin install memory-bank
+```
+
+## Quick Start
+
+With the `memory-bank` CLI on your path, index an authorized conversation archive. Wait for synchronization to finish, then check the index and search for a topic you remember.
+
+```bash
+memory-bank sync
+memory-bank stats
+memory-bank search "React auth"
+```
+
+**Privacy.** Local archives and search results can include private messages and tool output. Extraction and backfill can use model providers. Review [data handling and configuration](docs/local-usage.md) before connecting other clients or sharing reports.
+
+## Update
+
+```text
+/plugin update memory-bank
+```
 
 ![Memory Bank](docs/memory-bank.gif)
 
 ## What's New in v1.3.0
 
-- ⚡ **Ontology backfill batching (20 facts per LLM call)** — the backfill worker used to spawn one headless Claude session *per fact* (~10–14s each, plus auxiliary calls and hook cascades). It now classifies in batches: measured 40 facts in 19s vs ~8min before (~25× wall-clock, 20× fewer spawns). Relation detection during backfill is off by default (`BACKFILL_RELATIONS=1` to opt in)
-- 🔇 **Headless LLM spawn isolation** — worker LLM calls run with `maxTurns: 1`, `settingSources: []`, and a dedicated tmp cwd, so they no longer fire your SessionStart/End hooks (which used to re-spawn sync/backfill workers on every call) and no longer drop transcripts into your project dirs where `claude --resume` could pick one up
-- 📒 **Classification attempt ledger** — failures are counted per fact (`ontology_attempts`); after 3 content failures the fact is parked in General/Misc and permanently leaves the backfill queue (it stays fully searchable — ontology is an overlay). Fixes the old bug where unparseable LLM output left facts NULL and re-selected (re-billed) forever. Failure taxonomy is typed: transient (runtime down — no attempt burned), content (the fact's own text — ledgered), index-repair-failed (surfaces loudly, never parks innocent facts)
-- 🛠️ **Category vec-index self-heal** — exact id set-diff reconciliation (add missing + purge stale rows, bounded per call) with candidate-starvation refusal: classification never runs blind against an incomplete index, so duplicate-taxonomy sprawl can't silently regrow. Relation edges are idempotent per (source, type, target) with a DB UNIQUE index; graph traversal deterministically prefers belief-safety edges (CONTRADICTS/SUPERSEDES) without hiding qualifying neighbours or leaking pruned paths
-- 🚱 **Per-run worker caps hardened** — detached backfill workers have finite per-run defaults + absolute ceilings + strict integer env parsing + a transient circuit breaker, so an orphaned worker can never flood the LLM proxy again
-- Earlier releases: see [CHANGELOG](CHANGELOG.md) — v1.2.2 documented Context Injection + fail-loud injection observability; v1.2.0 added the `analyze` command, transparent `.jsonl.zst` archives, and FTS5 (BM25) text search
+The previous release introduced batched ontology classification, isolated worker calls, per-fact retry tracking, category index repair and worker limits. See the [release history](CHANGELOG.md) and [configuration guide](docs/local-usage.md#configuration).
 
 ## Features
 
@@ -74,77 +100,13 @@ graph LR
 
 ![Architecture](docs/architecture.svg)
 
-## Install
-
-In Claude Code:
-```
-/plugin marketplace add https://github.com/jung-wan-kim/memory-bank
-/plugin install memory-bank
-```
-
-## Update
-
-```
-/plugin update memory-bank
-```
-
-## Quick Start
-
-```bash
-memory-bank sync      # Sync & index conversations
-memory-bank search "React auth"  # Semantic search
-memory-bank stats     # Index statistics
-memory-bank analyze   # Full-history analysis report (coverage, projects, facts)
-```
-
 ## Context Injection
 
-Every user prompt (≥20 chars) triggers the `UserPromptSubmit` hook, which vector-searches your facts and prepends relevant past decisions to the prompt:
-
-```
-📌 관련 과거 결정:
-- [decision] Use keyset pagination for PostgREST list reads (2026-06-23)
-- [SUPPORTS] [constraint] All tables require RLS policies, no exceptions (2026-05-18)
-```
-
-- **Relevance gate** — a fact is injected only when its similarity to the query exceeds the query's own background baseline by a margin (absolute thresholds cannot separate relevant from irrelevant on compressed e5 scores)
-- **1-hop expansion** — top matches pull in related facts via typed ontology relations (max 8 facts total)
-- **Observability (v1.2.1)** — every run appends one JSONL line to `~/.config/superpowers/conversation-index/logs/inject-context.jsonl`:
-
-  ```json
-  {"ts":"2026-07-04T10:31:56Z","status":"injected","prompt_len":49,"candidates":5,"injected":8,"duration_ms":478}
-  ```
-
-  Node-level crashes (missing `node_modules`, import failures) land in `logs/inject-context.err.log` instead of being discarded.
-
-**Troubleshooting**: if injection never fires, check those two files — an empty/absent JSONL log means the hook isn't running at all (stale plugin install, restart pending), while `"status":"error"` entries or err.log content pinpoint the failure.
+The prompt hook can supply relevant decisions and related facts. See [hook behavior and troubleshooting](docs/local-usage.md#context-injection).
 
 ## Full-History Analysis
 
-`memory-bank analyze` aggregates the entire conversation **index** into one report — deterministic, read-only, no LLM calls. It reports on what has been indexed into SQLite: archive files that were never synced are not visible to it. The SessionStart hook syncs in the background, but that runs asynchronously — when freshness matters, run `memory-bank sync` (foreground) and let it finish before analyzing.
-
-```bash
-memory-bank analyze                    # Markdown report to stdout
-memory-bank analyze --json             # Raw JSON for scripting
-memory-bank analyze --top 30 --out ~/report.md   # Top 30 projects, saved to file
-```
-
-The report covers:
-
-| Section | Contents |
-|---------|----------|
-| Coverage | Conversations (main sessions vs agent transcripts), sessions, exchanges, date range |
-| Pipeline coverage | Fact extraction done/pending %, summary done/missing % |
-| Facts | Active/inactive counts, by category, by scope |
-| Knowledge domains | Top ontology domains by fact count |
-| Projects | Per-project rollups: conversations, sessions, exchanges, facts, activity range |
-| Timeline | Monthly session/exchange activity |
-| Recommendations | Which backfills to run to close analysis gaps |
-
-The **`analyzing-all-conversations` skill** builds on this: it runs the analysis, kicks off
-backfill for unanalyzed sessions (`scripts/backfill-extract-worker.js` — lock-protected and
-resumable), then enriches the numbers with fact/ontology search into an organized report.
-Trigger it with requests like *"모든 대화 분석"*, *"analyze all my conversations"*.
+Run `memory-bank analyze` for a read-only coverage report of the current index. The [analysis guide](docs/local-usage.md#analysis) explains synchronization, report formats and the extra work performed by the analysis skill.
 
 ## Fact System
 
@@ -257,69 +219,15 @@ node ui/server.cjs
 # Hue OS: http://localhost:3847/hue-os
 ```
 
-Custom port:
-```bash
-PORT=8080 node ui/server.cjs
-```
-
-> **Note:** Requires `memory-bank sync` to have been run at least once to populate the database.
-> The Hue OS publication route (`/hue-os`, with `/replacement-os` kept as a compatibility alias) can still load from local Personal Mirror artifacts when the conversation database is unavailable.
-> Chat defaults to local terminal CLIs instead of API keys: Claude via `claude --print --model sonnet`, GPT via `codex exec --model gpt-5.5`.
-> Override with `REPLACEMENT_OS_CLAUDE_COMMAND`, `REPLACEMENT_OS_CLAUDE_ARGS_JSON`, `REPLACEMENT_OS_GPT_COMMAND`, or `REPLACEMENT_OS_GPT_ARGS_JSON`.
-> If local terminal providers are unavailable, the route falls back to a deterministic safety-preserving response mode.
-> Public sharing guardrails: `/hue-os` requires password login (`REPLACEMENT_OS_ACCESS_PASSWORD`, default `0525`; 4 digits auto-submit in the login UI) and limits each client IP to 200 chat requests per local day (`REPLACEMENT_OS_DAILY_LIMIT`, reset at 00:00). The chat UI hides provider selection, disables Send during responses, shows an in-chat loading bar while Hue OS answers, and uses Esc to cancel an in-flight answer.
-> Hue OS answer boundary: it refuses access/security-sensitive questions, including passwords, tokens, cookies, env values, server/tunnel URLs, auth bypasses, quota bypasses, and security-weakening instructions.
-> Vercel sharing bridge: `vercel/hue-os/` is a standalone Vercel project that proxies `/api/hue-os/*` to a public HTTPS tunnel for this local server. Vercel cannot call your private `localhost` directly; keep this server running and set `HUE_OS_LOCAL_ORIGIN` to the tunnel/reverse-proxy origin so Claude/Codex subscription CLI auth stays local.
+Run `memory-bank sync` first. Hue OS can still read Personal Mirror artifacts when the conversation database is unavailable. Keep the browser private and change any default password before sharing. See [Web interface and access controls](docs/local-usage.md#web-interface).
 
 ## Claude Desktop Integration
 
-Share Claude Code's memory with Claude Desktop by adding the MCP server:
-
-Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
-
-```json
-{
-  "mcpServers": {
-    "memory-bank": {
-      "command": "node",
-      "args": ["/path/to/memory-bank/cli/mcp-server-wrapper.js"]
-    }
-  }
-}
-```
-
-Replace `/path/to/memory-bank` with the actual plugin path (check `~/.claude/plugins/`).
-
-Claude Desktop will then have access to all your Claude Code conversations and extracted facts via the same `search`, `read`, and `search_facts` tools.
+Connecting another client grants access to conversations and extracted facts. Review the [MCP configuration and access scope](docs/local-usage.md#desktop-integration) first.
 
 ## Configuration
 
-```bash
-# Fact extraction model (default: claude-haiku-4-5-20251001)
-export MEMORY_BANK_FACT_MODEL=claude-haiku-4-5-20251001
-export ANTHROPIC_API_KEY=your-key
-
-# Summarization model
-export MEMORY_BANK_API_MODEL=opus
-
-# Fact extraction LLM call budget per session (default: 12, evenly-spread batches)
-export MEMORY_BANK_MAX_EXTRACT_CALLS=12
-
-# Decompression cap for .zst archives (bytes; lowering only, default 256 MiB)
-export MEMORY_BANK_MAX_DECOMPRESSED_BYTES=268435456
-
-# Ontology backfill worker (per-run caps; absolute ceilings apply regardless)
-export BACKFILL_ONTOLOGY_MAX=200      # facts per run (ceiling 1000; 0 disables)
-export BACKFILL_EXTRACT_MAX=40        # sessions per run (ceiling 200; 0 disables)
-export BACKFILL_BATCH_SIZE=20         # facts per LLM call (ceiling 50)
-export BACKFILL_CONCURRENCY=4         # concurrent batch calls (clamped to [1, 8])
-export BACKFILL_RELATIONS=0           # 1 = also detect relations during backfill
-
-# Deterministic category-reuse gate (DISABLED by default — live measurement
-# showed only 72% top-1 agreement at sim>=0.93; opt in after re-measuring
-# with scripts/measure-det-gate.mjs)
-# export MEMORY_BANK_ONTOLOGY_DET_GATE=0.94
-```
+See [model selection, call budgets and backfill settings](docs/local-usage.md#configuration). Keep credentials out of tracked files.
 
 ## 3D Knowledge Graph
 
@@ -353,25 +261,7 @@ open docs/graph-3d.html   # Interactive 3D graph (local)
 
 ## Cloud (private alpha, opt-in)
 
-Local memory-bank is the default and is unaffected by cloud mode. A separate,
-issuer-bound **private** cloud plane (Supabase-backed) is available as an opt-in
-server — it is not auto-registered in the plugin and exposes no public tools.
-
-```bash
-# Server-only: never ship the service token to clients/browsers.
-export MEMORY_BANK_CLOUD_SUPABASE_URL="https://<ref>.supabase.co"
-export SUPABASE_SERVICE_ROLE_TOKEN="<service_role_key>"
-memory-bank-cloud-mcp-server          # client profile (no issue_token)
-memory-bank-cloud-mcp-server --admin  # control-plane profile (issue_token enabled)
-
-# Sidecar spool → cloud sync:
-memory-bank-cloud-sync status
-memory-bank-cloud-sync doctor
-memory-bank-cloud-sync push           # needs MEMORY_BANK_CLOUD_TOKEN or _SESSION_TOKEN
-```
-
-Deployment status and the remaining operator steps (project creation, `db push`,
-RLS, smoke) are tracked in [`docs/memory-bank-cloud-deploy-runbook.md`](docs/memory-bank-cloud-deploy-runbook.md).
+The quick start uses the local index. The public [package manifest](package.json) lists the available commands. Private cloud deployment is outside the scope of this distribution. Keep service credentials on the server and out of browsers, client configuration and shared reports.
 
 ## Development
 
@@ -381,4 +271,4 @@ npm install && npm test && npm run build
 
 ## License
 
-MIT
+[MIT](LICENSE)

@@ -1,6 +1,39 @@
 # Memory Bank
 
-> Claude Code 대화를 위한 시맨틱 검색 + 팩트 자동 추출
+[English](README.md) · [로컬 사용과 개인정보 보호](docs/local-usage.md) · [변경 이력](CHANGELOG.md)
+
+Claude Code 대화에서 과거의 결정과 작업 방식을 검색하고, 해당 결정을 내린 대화까지 확인할 수 있습니다.
+
+**저장소 버전은 1.3.1입니다.** [패키지](package.json)와 [플러그인](.claude-plugin/plugin.json)의 버전이 같습니다. 1.3.0에서 추가된 일괄 분류와 재시도 제한 등의 기능을 1.3.1 문서에 반영했습니다.
+
+## 설치
+
+아래 주소는 플러그인에 등록된 원본 프로젝트의 마켓플레이스입니다. 설치되는 버전은 해당 배포처를 따릅니다. Claude Code에서 다음 명령을 실행합니다.
+
+```text
+/plugin marketplace add https://github.com/jung-wan-kim/memory-bank
+/plugin install memory-bank
+```
+
+## 빠른 시작
+
+터미널에서 `memory-bank` 명령을 사용할 수 있는지 확인하세요. 사용 권한이 있는 대화를 동기화한 뒤, 색인 통계와 검색 결과를 확인합니다.
+
+```bash
+memory-bank sync
+memory-bank stats
+memory-bank search "React 인증"
+```
+
+`memory-bank analyze`로 현재 색인의 수집 범위를 확인할 수 있습니다. [분석 안내](docs/local-usage.md#analysis)에서 추가 추출 작업과의 차이를 확인하세요.
+
+**개인정보 보호.** 대화 기록과 검색 결과에는 개인 메시지와 도구 출력이 포함될 수 있습니다. 정보 추출과 누락 자료 처리에는 모델 제공자가 관여할 수 있습니다. 다른 클라이언트를 연결하거나 보고서를 공유하기 전에 [데이터 처리 범위](docs/local-usage.md)를 확인하세요.
+
+## 업데이트
+
+```text
+/plugin update memory-bank
+```
 
 ![아키텍처](docs/architecture.svg)
 
@@ -29,29 +62,7 @@ graph LR
     G[세션 시작] -->|통합| H[벡터 검색]
     H --> I[Haiku LLM]
     I -->|병합/교체/진화| F
-    F -->|상위 10개| J[컨텍스트 주입]
-```
-
-## 설치
-
-Claude Code에서:
-```
-/plugin marketplace add https://github.com/jung-wan-kim/memory-bank
-/plugin install memory-bank
-```
-
-## 업데이트
-
-```
-/plugin update memory-bank
-```
-
-## 빠른 시작
-
-```bash
-memory-bank sync      # 대화 동기화 및 인덱싱
-memory-bank search "React 인증"  # 시맨틱 검색
-memory-bank stats     # 인덱스 통계
+    F -->|관련 항목 선택| J[컨텍스트 주입]
 ```
 
 ## 팩트 시스템
@@ -142,51 +153,15 @@ node ui/server.cjs
 # Hue OS: http://localhost:3847/hue-os
 ```
 
-포트 변경:
-```bash
-PORT=8080 node ui/server.cjs
-```
-
-> **참고:** 데이터베이스를 채우려면 먼저 `memory-bank sync`를 한 번 이상 실행해야 합니다.
-> Hue OS 퍼블리케이션(`/hue-os`, `/replacement-os`는 호환 alias)은 대화 DB가 없어도 로컬 Personal Mirror 산출물에서 로드됩니다.
-> 채팅은 API 키가 아니라 로컬 터미널 CLI를 기본으로 씁니다: Claude는 `claude --print --model sonnet`, GPT는 `codex exec --model gpt-5.5`.
-> `REPLACEMENT_OS_CLAUDE_COMMAND`, `REPLACEMENT_OS_CLAUDE_ARGS_JSON`, `REPLACEMENT_OS_GPT_COMMAND`, `REPLACEMENT_OS_GPT_ARGS_JSON`로 명령을 바꿀 수 있습니다.
-> 로컬 터미널 provider가 없으면 안전 경계를 지키는 deterministic fallback으로 응답합니다.
-> 공유용 보호 장치: `/hue-os`는 비밀번호 로그인(`REPLACEMENT_OS_ACCESS_PASSWORD`, 기본 `0525`; 로그인 UI는 4자리 입력 시 자동 제출)이 필요하고, 접속 IP별 하루 200회 대화 제한(`REPLACEMENT_OS_DAILY_LIMIT`, 00:00 초기화)을 적용합니다. 채팅 UI는 모델 선택을 숨기고, 답변 중 Send를 비활성화하며, 채팅창 안에 로딩바를 표시하고, Esc로 진행 중 답변을 취소합니다.
-> Hue OS 답변 경계: 비밀번호, 토큰, 쿠키, env 값, 서버/터널 주소, 인증 우회, 한도 우회, 보안을 약화시키는 지시 같은 접속정보/보안정보 질문은 답하지 않습니다.
-> Vercel 공유 브리지: `vercel/hue-os/`는 `/api/hue-os/*`를 이 로컬 서버의 공개 HTTPS 터널로 프록시하는 독립 Vercel 프로젝트입니다. Vercel은 Mac의 private `localhost`에 직접 붙을 수 없으므로, 로컬 서버를 켜 둔 채 터널/리버스 프록시 origin을 `HUE_OS_LOCAL_ORIGIN`에 넣어야 Claude/Codex 구독 CLI 인증을 그대로 씁니다.
+먼저 `memory-bank sync`를 실행하세요. 대화 데이터베이스가 없어도 Hue OS는 개인 미러 자료를 불러올 수 있습니다. 대화 탐색 화면은 비공개로 유지하고, 공유 전에는 기본 비밀번호를 변경하세요. [웹 화면과 접근 제한](docs/local-usage.md#web-interface)에서 설정을 확인할 수 있습니다.
 
 ## Claude Desktop 연동
 
-Claude Code의 기억을 Claude Desktop에서도 사용할 수 있습니다.
-
-`~/Library/Application Support/Claude/claude_desktop_config.json` (macOS)에 추가:
-
-```json
-{
-  "mcpServers": {
-    "memory-bank": {
-      "command": "node",
-      "args": ["/path/to/memory-bank/cli/mcp-server-wrapper.js"]
-    }
-  }
-}
-```
-
-`/path/to/memory-bank`를 실제 플러그인 경로로 변경하세요 (`~/.claude/plugins/` 확인).
-
-Claude Desktop에서 동일한 `search`, `read`, `search_facts` 도구로 Claude Code 대화와 팩트를 검색할 수 있습니다.
+연동한 클라이언트에서 대화와 추출 정보를 읽을 수 있습니다. 연결 전에 [MCP 설정 및 접근 범위](docs/local-usage.md#desktop-integration)를 확인하세요.
 
 ## 설정
 
-```bash
-# 팩트 추출 모델 (기본값: claude-haiku-4-5-20251001)
-export MEMORY_BANK_FACT_MODEL=claude-haiku-4-5-20251001
-export ANTHROPIC_API_KEY=your-key
-
-# 요약 모델
-export MEMORY_BANK_API_MODEL=opus
-```
+[모델 선택과 추출 한도](docs/local-usage.md#configuration)를 참고하세요. 인증 정보는 추적되는 파일에 저장하지 마세요.
 
 ## 아키텍처
 
@@ -210,4 +185,4 @@ npm install && npm test && npm run build
 
 ## 라이선스
 
-MIT
+[MIT](LICENSE)
